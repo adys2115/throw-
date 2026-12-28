@@ -6,7 +6,6 @@ local VirtualInputManager = game:GetService("VirtualInputManager")
 local GuiService = game:GetService("GuiService")
 
 local running = true
-local DEBUG = true
 
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "AutoClickerToggle"
@@ -44,162 +43,140 @@ end)
 
 local BLOCKED_NAMES = { "shop", "store", "market", "robux", "gamepass", "passes", "merch", "cart" }
 
-local function containsBlockedName(name: string): boolean
-	local lower = name:lower()
-	for _, bad in ipairs(BLOCKED_NAMES) do
-		if lower:find(bad, 1, true) then
+local function isBlocked(inst: Instance): boolean
+	local cur = inst
+	while cur and cur ~= game do
+		local n = cur.Name:lower()
+		for _, bad in ipairs(BLOCKED_NAMES) do
+			if n:find(bad, 1, true) then
+				return true
+			end
+		end
+		if cur:IsA("GuiObject") and not cur.Visible then
 			return true
 		end
+		if cur:IsA("ScreenGui") and not cur.Enabled then
+			return true
+		end
+		cur = cur.Parent
 	end
 	return false
 end
 
-local function isBlockedByAncestor(inst: Instance): boolean
-	local current = inst.Parent
-	while current and current ~= PlayerGui do
-		if containsBlockedName(current.Name) then
-			return true
-		end
-		if current:IsA("GuiObject") and not current.Visible then
-			return true
-		end
-		if current:IsA("ScreenGui") and not current.Enabled then
-			return true
-		end
-		current = current.Parent
-	end
-	return false
-end
-
-local function isGuiClickable(gui: GuiObject): boolean
-	if not gui.Visible then
-		return false
-	end
-	if gui.AbsoluteSize.X < 6 or gui.AbsoluteSize.Y < 6 then
-		return false
-	end
-	local pos = gui.AbsolutePosition
-	if pos.X < 0 or pos.Y < 0 then
-		return false
-	end
-	return not isBlockedByAncestor(gui)
-end
-
-local function findClickableButton(inst: GuiObject): GuiObject?
-	if inst:IsA("GuiButton") then
-		return inst
-	end
-	local current = inst.Parent
-	while current and current ~= PlayerGui do
-		if current:IsA("GuiButton") then
-			return current
-		end
-		current = current.Parent
-	end
-	for _, d in ipairs(inst:GetDescendants()) do
-		if d:IsA("GuiButton") then
-			return d
-		end
-	end
-	return nil
-end
-
-local function clickAt(x: number, y: number)
+local function clickScreen(x: number, y: number)
 	local inset = GuiService:GetGuiInset()
 	local vx = x + inset.X
 	local vy = y + inset.Y
 	VirtualInputManager:SendMouseMoveEvent(vx, vy, game)
 	task.wait(0.02)
 	VirtualInputManager:SendMouseButtonEvent(vx, vy, 0, true, game, 0)
-	task.wait(0.04)
+	task.wait(0.03)
 	VirtualInputManager:SendMouseButtonEvent(vx, vy, 0, false, game, 0)
 end
 
-local function clickGui(gui: GuiObject)
-	local target = findClickableButton(gui) or gui
-	local pos = target.AbsolutePosition + (target.AbsoluteSize * 0.5)
-	if DEBUG then
-		print("[AC] Klik:", target:GetFullName(), "pos:", math.floor(pos.X), math.floor(pos.Y))
-	end
-	clickAt(pos.X, pos.Y)
-end
-
-local plus20Labels: { GuiObject } = {}
-local boostTargets: { GuiObject } = {}
-
-local function indexGui(inst: Instance)
-	if inst:IsDescendantOf(ScreenGui) or not inst:IsA("GuiObject") then
-		return
-	end
-	if containsBlockedName(inst.Name) or isBlockedByAncestor(inst) then
-		return
-	end
-
+local function matchesX2(inst: Instance): boolean
 	if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
-		local t = inst.Text:gsub("%s+", "")
-		if t == "+20" then
-			table.insert(plus20Labels, inst)
+		local t = inst.Text:lower():gsub("%s+", "")
+		if t == "x2" or t == "2x" or t:find("x2", 1, true) or t:find("2x", 1, true) then
+			return true
 		end
 	end
+	local n = inst.Name:lower()
+	return n:find("x2", 1, true) ~= nil or n:find("2x", 1, true) ~= nil or n:find("mult", 1, true) ~= nil
+end
 
-	if inst:IsA("GuiButton") or inst:IsA("TextLabel") or inst:IsA("ImageLabel") then
-		local text = (inst:IsA("TextLabel") or inst:IsA("TextButton")) and inst.Text or ""
-		local combined = (text .. " " .. inst.Name):lower()
-		if not containsBlockedName(combined) then
-			if combined:find("x2", 1, true) or combined:find("mult", 1, true) or combined:find("boost", 1, true) then
-				table.insert(boostTargets, inst)
+local function findGuiButtonAncestor(gui: GuiObject): GuiObject
+	local cur: Instance? = gui
+	while cur and cur ~= PlayerGui do
+		if cur:IsA("GuiButton") then
+			return cur
+		end
+		cur = cur.Parent
+	end
+	return gui
+end
+
+-- Skanowanie losowych GUI w PlayerGui (w tym świeżo spawnowanych)
+local lastX2Click = 0
+task.spawn(function()
+	while true do
+		if running and (os.clock() - lastX2Click) >= 0.4 then
+			for _, obj in ipairs(PlayerGui:GetDescendants()) do
+				if not running then break end
+				if obj:IsA("GuiObject") and not obj:IsDescendantOf(ScreenGui) and not isBlocked(obj) then
+					if matchesX2(obj) then
+						local target = findGuiButtonAncestor(obj)
+						if target.AbsoluteSize.X >= 10 and target.AbsoluteSize.Y >= 10 then
+							local c = target.AbsolutePosition + (target.AbsoluteSize * 0.5)
+							if c.X > 0 and c.Y > 0 then
+								clickScreen(c.X, c.Y)
+								lastX2Click = os.clock()
+								break
+							end
+						end
+					end
+				end
 			end
 		end
+		task.wait(0.15)
 	end
-end
-
-for _, desc in ipairs(PlayerGui:GetDescendants()) do
-	indexGui(desc)
-end
-
-PlayerGui.DescendantAdded:Connect(function(desc)
-	task.defer(indexGui, desc)
 end)
 
-if DEBUG then
-	print("[AC] Zaindeksowano +20:", #plus20Labels, "boosty:", #boostTargets)
-end
+-- Skanowanie BillboardGui / SurfaceGui w workspace (gdy x2 spawnują się w świecie)
+task.spawn(function()
+	while true do
+		if running and (os.clock() - lastX2Click) >= 0.6 then
+			local cam = workspace.CurrentCamera
+			if cam then
+				for _, gui in ipairs(workspace:GetDescendants()) do
+					if gui:IsA("BillboardGui") or gui:IsA("SurfaceGui") then
+						if gui.Enabled and not isBlocked(gui) then
+							for _, d in ipairs(gui:GetDescendants()) do
+								if matchesX2(d) then
+									local adornee = gui.Adornee
+									local pos: Vector3?
+									if adornee and adornee:IsA("BasePart") then
+										pos = adornee.Position
+									elseif gui.Parent and gui.Parent:IsA("BasePart") then
+										pos = gui.Parent.Position
+									end
+									if pos then
+										local sp, onScreen = cam:WorldToViewportPoint(pos)
+										if onScreen and sp.Z > 0 then
+											clickScreen(sp.X, sp.Y)
+											lastX2Click = os.clock()
+											break
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+		task.wait(0.35)
+	end
+end)
 
--- Wątek +20
+-- Szybki wątek +20
 task.spawn(function()
 	while true do
 		if running then
-			for i = #plus20Labels, 1, -1 do
-				local label = plus20Labels[i]
-				if not label.Parent then
-					table.remove(plus20Labels, i)
-				elseif isGuiClickable(label) then
-					clickGui(label)
-					task.wait(0.5)
-					break
+			for _, obj in ipairs(PlayerGui:GetDescendants()) do
+				if not running then break end
+				if (obj:IsA("TextLabel") or obj:IsA("TextBox")) and not isBlocked(obj) then
+					if obj.Text:gsub("%s+", "") == "+20" then
+						local c = obj.AbsolutePosition + (obj.AbsoluteSize * 0.5)
+						if c.X > 0 and c.Y > 0 then
+							clickScreen(c.X, c.Y)
+							task.wait(0.5)
+							break
+						end
+					end
 				end
 			end
 		end
-		task.wait(0.1)
-	end
-end)
-
--- Wątek boostów (bez filtra ćwiartki ekranu)
-local lastBoostClick = 0
-task.spawn(function()
-	while true do
-		if running and (os.clock() - lastBoostClick) >= 1.2 then
-			for i = #boostTargets, 1, -1 do
-				local item = boostTargets[i]
-				if not item.Parent then
-					table.remove(boostTargets, i)
-				elseif isGuiClickable(item) then
-					clickGui(item)
-					lastBoostClick = os.clock()
-					break
-				end
-			end
-		end
-		task.wait(0.4)
+		task.wait(0.12)
 	end
 end)
